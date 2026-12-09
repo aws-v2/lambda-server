@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"time"
@@ -136,6 +137,9 @@ func main() {
 	logger.Log.Info("migrations completed")
 	// ── 7. Infrastructure ─────────────────────────────────────────────────
 	natsClient := event.NewNatsClient(nc, cfg.NatsPrefix)
+	billingContext, stopBillingRelay := context.WithCancel(context.Background())
+	defer stopBillingRelay()
+	go application.RunLambdaBillingOutboxRelay(billingContext, db, natsClient, cfg.NatsPrefix)
 	codeStorage := storage.NewStorage(getEnv("CODE_STORAGE_PATH", "./storage"), cfg.NATS.Prefix, natsClient)
 	resolver := auth.NewApiKeyResolver(db, natsClient, cfg.Profile, "v1")
 

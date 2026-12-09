@@ -20,7 +20,7 @@ import (
 	_ "github.com/lib/pq"
 	_ "modernc.org/sqlite"
 )
- 
+
 type DB struct {
 	conn   *sql.DB
 	driver string
@@ -149,7 +149,7 @@ func (db *DB) SaveFunction(f models.Function) error {
 		version=EXCLUDED.version,
 		memory =EXCLUDED.memory;`
 
-	_, err := db.conn.Exec(query, f.Name,f.ID, f.ARN, f.UserID, f.Type, f.Image, execData, resData, envData, f.TimeoutMS, f.Description, f.ProvisionedConcurrency, f.Sha256, f.Region, f.Runtime,f.Handler, f.TimeoutMS, f.MemoryMb, f.Version)
+	_, err := db.conn.Exec(query, f.Name, f.ID, f.ARN, f.UserID, f.Type, f.Image, execData, resData, envData, f.TimeoutMS, f.Description, f.ProvisionedConcurrency, f.Sha256, f.Region, f.Runtime, f.Handler, f.TimeoutMS, f.MemoryMb, f.Version)
 	if err != nil {
 		logger.Log.Error("Failed to save function", zap.String("name", f.Name), zap.Error(err))
 		return err
@@ -159,12 +159,24 @@ func (db *DB) SaveFunction(f models.Function) error {
 
 func (db *DB) GetFunction(id string, userID string) (*models.Function, error) {
 	logger.Log.Debug("Fetching function...", zap.String("name", id), zap.String("userID", userID))
-	query := `SELECT id, name, arn, user_id, type, image, execution, resources, env, timeout_ms, description, provisioned_concurrency,sha256 FROM functions WHERE id = $1`
+	if userID == "" {
+		return nil, fmt.Errorf("function owner is required")
+	}
+	query := `SELECT id, name, arn, user_id, type, image, execution, resources, env, timeout_ms, description, provisioned_concurrency, sha256, memory, version FROM functions WHERE id = $1 AND user_id = $2`
+	return db.getFunction(query, []any{id, userID}, id, userID)
+}
+
+func (db *DB) GetFunctionByID(id string) (*models.Function, error) {
+	query := `SELECT id, name, arn, user_id, type, image, execution, resources, env, timeout_ms, description, provisioned_concurrency, sha256, memory, version FROM functions WHERE id = $1`
+	return db.getFunction(query, []any{id}, id, "")
+}
+
+func (db *DB) getFunction(query string, args []any, id, userID string) (*models.Function, error) {
 	var f models.Function
 	var image, uID, desc, arn sql.NullString
 	var execData, resData, envData []byte
 
-	err := db.conn.QueryRow(query, id).Scan(&f.ID,&f.Name, &arn, &uID, &f.Type, &image, &execData, &resData, &envData, &f.TimeoutMS, &desc, &f.ProvisionedConcurrency, &f.Sha256)
+	err := db.conn.QueryRow(query, args...).Scan(&f.ID, &f.Name, &arn, &uID, &f.Type, &image, &execData, &resData, &envData, &f.TimeoutMS, &desc, &f.ProvisionedConcurrency, &f.Sha256, &f.MemoryMb, &f.Version)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			logger.Log.Warn("Function not found", zap.String("name", id), zap.String("userID", userID))
@@ -185,6 +197,66 @@ func (db *DB) GetFunction(id string, userID string) (*models.Function, error) {
 	return &f, nil
 }
 
+type LambdaBillingOutboxRow struct {
+	EventID string
+	Payload []byte
+}
+
+func (db *DB) InsertLambdaBillingOutbox(ctx context.Context, eventID string, payload []byte) (bool, error) {
+	result, err := db.conn.ExecContext(ctx, `
+		INSERT INTO lambda_billing_outbox (event_id, payload)
+		VALUES ($1, $2)
+		ON CONFLICT (event_id) DO NOTHING`, eventID, string(payload))
+	if err != nil {
+		return false, fmt.Errorf("insert Lambda billing outbox event: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check Lambda billing outbox insert: %w", err)
+	}
+	return inserted == 1, nil
+}
+
+func (db *DB) PendingLambdaBillingOutbox(ctx context.Context, limit int) ([]LambdaBillingOutboxRow, error) {
+	rows, err := db.conn.QueryContext(ctx, `
+		SELECT event_id, payload
+		FROM lambda_billing_outbox
+		WHERE delivered = FALSE
+		ORDER BY created_at
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query Lambda billing outbox: %w", err)
+	}
+	defer rows.Close()
+
+	var pending []LambdaBillingOutboxRow
+	for rows.Next() {
+		var row LambdaBillingOutboxRow
+		if err := rows.Scan(&row.EventID, &row.Payload); err != nil {
+			return nil, fmt.Errorf("scan Lambda billing outbox row: %w", err)
+		}
+		pending = append(pending, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate Lambda billing outbox: %w", err)
+	}
+	return pending, nil
+}
+
+func (db *DB) MarkLambdaBillingOutboxDelivered(ctx context.Context, eventID string) error {
+	result, err := db.conn.ExecContext(ctx, `
+		UPDATE lambda_billing_outbox
+		SET delivered = TRUE, delivered_at = NOW()
+		WHERE event_id = $1 AND delivered = FALSE`, eventID)
+	if err != nil {
+		return fmt.Errorf("mark Lambda billing event delivered: %w", err)
+	}
+	if count, err := result.RowsAffected(); err == nil && count == 0 {
+		logger.Log.Debug("Lambda billing event already delivered", zap.String("event_id", eventID))
+	}
+	return nil
+}
+
 func (db *DB) GetFunctionByARN(arn string, userID string) (*models.Function, error) {
 	logger.Log.Debug("Fetching function by ARN...", zap.String("arn", arn), zap.String("userID", userID))
 	query := `SELECT id, name, arn, user_id, type, image, execution, resources, env, timeout_ms, description, provisioned_concurrency, sha256 FROM functions WHERE arn = $1 AND user_id = $2`
@@ -192,7 +264,7 @@ func (db *DB) GetFunctionByARN(arn string, userID string) (*models.Function, err
 	var image, uID, desc, savedArn sql.NullString
 	var execData, resData, envData []byte
 
-	err := db.conn.QueryRow(query, arn, userID).Scan(&f.ID,&f.Name, &savedArn, &uID, &f.Type, &image, &execData, &resData, &envData, &f.TimeoutMS, &desc, &f.ProvisionedConcurrency, &f.Sha256)
+	err := db.conn.QueryRow(query, arn, userID).Scan(&f.ID, &f.Name, &savedArn, &uID, &f.Type, &image, &execData, &resData, &envData, &f.TimeoutMS, &desc, &f.ProvisionedConcurrency, &f.Sha256)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			logger.Log.Warn("Function not found by ARN", zap.String("arn", arn), zap.String("userID", userID))
@@ -315,7 +387,7 @@ func (db *DB) ListFunctionsByUser(userID string) ([]models.Function, error) {
 		var image, uID, desc, arn sql.NullString
 		var execData, resData, envData []byte
 
-		if err := rows.Scan(&f.ID,&f.Name, &arn, &uID, &f.Type, &image, &execData, &resData, &envData, &f.TimeoutMS, &desc, &f.ProvisionedConcurrency, &f.Sha256); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &arn, &uID, &f.Type, &image, &execData, &resData, &envData, &f.TimeoutMS, &desc, &f.ProvisionedConcurrency, &f.Sha256); err != nil {
 			logger.Log.Error("Failed to scan function row", zap.Error(err))
 			continue
 		}

@@ -2,6 +2,7 @@ package event
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"lambda/internal/utils/logger"
@@ -13,14 +14,14 @@ import (
 )
 
 type NatsClient struct {
-	Conn *nats.Conn
-	log  *zap.Logger
-	NatsPrefix string 
+	Conn       *nats.Conn
+	log        *zap.Logger
+	NatsPrefix string
 }
 
-func NewNatsClient(nc *nats.Conn, natsPrefix string ) *NatsClient {
+func NewNatsClient(nc *nats.Conn, natsPrefix string) *NatsClient {
 	return &NatsClient{
-		Conn: nc,
+		Conn:       nc,
 		NatsPrefix: natsPrefix,
 		log: logger.Log.With(
 			zap.String(logger.F.Domain, "nats"),
@@ -48,7 +49,7 @@ func (n *NatsClient) Request(ctx context.Context, subject string, data []byte, t
 	resp, err := n.Conn.RequestMsgWithContext(ctx, msg)
 	if err != nil {
 		log.Error("request failed",
-			zap.String(logger.F.Action,    "nats.request"),
+			zap.String(logger.F.Action, "nats.request"),
 			zap.String(logger.F.ErrorKind, "nats_request_error"),
 			zap.String("subject", subject),
 			zap.Error(err),
@@ -63,6 +64,52 @@ func (n *NatsClient) Request(ctx context.Context, subject string, data []byte, t
 	)
 
 	return resp.Data, nil
+}
+
+func (n *NatsClient) PublishJetStream(ctx context.Context, subject, messageID string, data []byte) error {
+	if n.Conn == nil {
+		return fmt.Errorf("NATS connection is unavailable")
+	}
+	js, err := n.Conn.JetStream()
+	if err != nil {
+		return fmt.Errorf("create JetStream context: %w", err)
+	}
+	msg := nats.NewMsg(subject)
+	msg.Data = data
+	msg.Header = make(nats.Header)
+	msg.Header.Set(nats.MsgIdHdr, messageID)
+	if _, err := js.PublishMsg(msg, nats.Context(ctx)); err != nil {
+		return fmt.Errorf("publish to JetStream subject %s: %w", subject, err)
+	}
+	return nil
+}
+
+func (n *NatsClient) EnsureJetStreamStream(ctx context.Context, name, subject string) error {
+	if n.Conn == nil {
+		return fmt.Errorf("NATS connection is unavailable")
+	}
+	js, err := n.Conn.JetStream()
+	if err != nil {
+		return fmt.Errorf("create JetStream context: %w", err)
+	}
+	if info, err := js.StreamInfo(name, nats.Context(ctx)); err == nil {
+		for _, existing := range info.Config.Subjects {
+			if existing == subject {
+				return nil
+			}
+		}
+		return fmt.Errorf("JetStream stream %s does not capture subject %s", name, subject)
+	}
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name:     name,
+		Subjects: []string{subject},
+		Storage:  nats.FileStorage,
+		MaxAge:   7 * 24 * time.Hour,
+	}, nats.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("create JetStream stream %s: %w", name, err)
+	}
+	return nil
 }
 
 func (n *NatsClient) Subscribe(subject string, cb nats.MsgHandler) (*nats.Subscription, error) {
@@ -91,7 +138,7 @@ func (n *NatsClient) Subscribe(subject string, cb nats.MsgHandler) (*nats.Subscr
 	sub, err := n.Conn.Subscribe(subject, wrapped)
 	if err != nil {
 		n.log.Error("subscribe failed",
-			zap.String(logger.F.Action,    "nats.subscribe"),
+			zap.String(logger.F.Action, "nats.subscribe"),
 			zap.String(logger.F.ErrorKind, "nats_subscribe_error"),
 			zap.String("subject", subject),
 			zap.Error(err),

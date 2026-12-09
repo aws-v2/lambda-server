@@ -1,6 +1,5 @@
 package dto
 
-
 type PolicyEvent struct {
 	RequestID    string      `json:"request_id"`
 	PolicyID     string      `json:"policy_id,omitempty"`
@@ -14,8 +13,6 @@ type PolicyEvent struct {
 	Policy       interface{} `json:"policy,omitempty"`
 	Error        string      `json:"error,omitempty"`
 }
-
-
 
 type LambdaScalingPolicyEvent struct {
 	RequestID string                     `json:"request_id"`
@@ -37,10 +34,9 @@ type LambdaScaleEvent struct {
 	Action     string  `json:"action"` // INCREASE_PROVISIONED_CONCURRENCY or DECREASE_PROVISIONED_CONCURRENCY
 }
 
-
-
 type BodyResponse struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Data    any    `json:"data"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    any             `json:"data"`
+	Metrics *RuntimeMetrics `json:"metrics,omitempty"`
 }

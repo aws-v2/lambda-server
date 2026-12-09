@@ -1,11 +1,10 @@
 package handlers
 
 import (
-	// "encoding/json"
-	// "fmt"
-	// "io"
-	// "lambda/internal/domain/models"
-
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+	"io"
 	"lambda/internal/application"
 	"lambda/internal/domain/dto"
 	"lambda/internal/utils"
@@ -46,9 +45,7 @@ func (h *InvokeHandler) Invoke(c *gin.Context) {
 	sreq.UserId = c.GetString("userId")
 	sreq.RequestId = c.GetString("requestId")
 	sreq.TaskID = uuid.New().String()
-	cont := c.Request.Context() 
-
-
+	cont := c.Request.Context()
 
 	invokeResp, err := h.InvokeService.Invoke(&cont, sreq)
 	if err != nil {
@@ -60,4 +57,42 @@ func (h *InvokeHandler) Invoke(c *gin.Context) {
 	}
 
 	utils.RespondSucces(c, http.StatusOK, "function invoked successfully", invokeResp)
+}
+
+func (h *InvokeHandler) IngestRuntimeMetrics(c *gin.Context) {
+	wantKey := h.InvokeService.InvokeCfg.InvokeApiKey
+	if wantKey == "" || !secureEqual(c.GetHeader("X-Api-Key"), wantKey) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024)
+	var req dto.RuntimeStatusMetricsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) || errors.Is(err, io.ErrUnexpectedEOF) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "invalid or oversized metrics payload"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid metrics payload"})
+		return
+	}
+
+	if err := h.InvokeService.IngestRuntimeMetrics(c.Request.Context(), c.Param("functionID"), req); err != nil {
+		log := logger.WithContext(c.Request.Context())
+		log.Error("failed to ingest Lambda runtime metrics",
+			zap.String("function_id", c.Param("functionID")),
+			zap.Error(err),
+		)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "could not persist runtime metrics"})
+		return
+	}
+
+	c.JSON(http.StatusAccepted, gin.H{"status": "accepted"})
+}
+
+func secureEqual(provided, expected string) bool {
+	providedHash := sha256.Sum256([]byte(provided))
+	expectedHash := sha256.Sum256([]byte(expected))
+	return subtle.ConstantTimeCompare(providedHash[:], expectedHash[:]) == 1
 }

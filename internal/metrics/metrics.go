@@ -25,9 +25,55 @@ var (
 		Name: "http_request_duration_seconds", Help: "HTTP latency.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"method", "route"})
+
+	lambdaInvocations = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "lambda_invocations_total", Help: "Lambda invocations accepted for billing.",
+	}, []string{"outcome"})
+	lambdaBilledMs = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "lambda_billed_ms_total", Help: "Total billed Lambda milliseconds.",
+	})
+	lambdaExecDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name: "lambda_exec_duration_seconds", Help: "Runtime-reported Lambda execution duration.",
+		Buckets: prometheus.DefBuckets,
+	})
+	lambdaRoundtripOverhead = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name: "lambda_roundtrip_overhead_seconds", Help: "Lambda status-reported duration minus runtime execution duration.",
+		Buckets: prometheus.DefBuckets,
+	})
+	lambdaMetricsDropped = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "lambda_metrics_dropped_total", Help: "Lambda metrics dropped during validation.",
+	}, []string{"reason"})
+	lambdaBillingPublishFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "lambda_billing_publish_failures_total", Help: "Failed Lambda billing outbox publishes.",
+	})
 )
 
-func init() { prometheus.MustRegister(reqTotal, reqDuration) }
+func init() {
+	prometheus.MustRegister(
+		reqTotal, reqDuration, lambdaInvocations, lambdaBilledMs,
+		lambdaExecDuration, lambdaRoundtripOverhead, lambdaMetricsDropped,
+		lambdaBillingPublishFailures,
+	)
+}
+
+func RecordLambdaInvocation(outcome string, billedMs int64, execMs, roundTripMs float64) {
+	lambdaInvocations.WithLabelValues(outcome).Inc()
+	lambdaBilledMs.Add(float64(billedMs))
+	lambdaExecDuration.Observe(execMs / 1000)
+	overhead := (roundTripMs - execMs) / 1000
+	if overhead < 0 {
+		overhead = 0
+	}
+	lambdaRoundtripOverhead.Observe(overhead)
+}
+
+func RecordLambdaMetricsDropped(reason string) {
+	lambdaMetricsDropped.WithLabelValues(reason).Inc()
+}
+
+func RecordLambdaBillingPublishFailure() {
+	lambdaBillingPublishFailures.Inc()
+}
 
 // GinMiddleware records count and latency per route template.
 func MetricsMiddleware() gin.HandlerFunc {

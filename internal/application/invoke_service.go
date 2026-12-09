@@ -81,6 +81,7 @@ func (h *InvokeService) Invoke(c *context.Context, req dto.InvokeFunctionRequest
 		err  error
 	}
 	resultChan := make(chan result, 1)
+	invocationID := uuid.NewString()
 
 	go func() {
 		downloadPresignUrl := fmt.Sprintf("%s.s3.task.create_presign_download_url", h.NatsPrefix)
@@ -121,6 +122,7 @@ func (h *InvokeService) Invoke(c *context.Context, req dto.InvokeFunctionRequest
 			ApiKey        string    `json:"api_key"`
 			Handler       string    `json:"handler"`
 			Version       string    `json:"version"`
+			InvocationID  string    `json:"invocation_id"`
 		}
 		type LambdaInvokeRequest struct {
 			Context LambdaContext  `json:"context"`
@@ -143,6 +145,7 @@ func (h *InvokeService) Invoke(c *context.Context, req dto.InvokeFunctionRequest
 				PythonVersion: "3",
 				FunctionId:    fn.ID,
 				MemoryLimit:   fn.MemoryMb,
+				InvocationID:  invocationID,
 				S3Url:         functionUrlZip,
 				ApiKey:        h.InvokeCfg.InvokeApiKey,
 			},
@@ -251,7 +254,7 @@ func (h *InvokeService) Invoke(c *context.Context, req dto.InvokeFunctionRequest
 
 		releaseVMPayload, err := json.Marshal(ec2ReleaseVMPayload)
 		if err != nil {
-			fmt.Printf("failed to marshal release VM payload: %w", err)
+			fmt.Printf("failed to marshal release VM payload: %v", err)
 		}
 
 		releaseVMSubject := fmt.Sprintf(
@@ -266,14 +269,14 @@ func (h *InvokeService) Invoke(c *context.Context, req dto.InvokeFunctionRequest
 			5*time.Minute,
 		)
 		if err != nil {
-			fmt.Printf("failed to send release_lambda request to EC2: %w", err)
+			fmt.Printf("failed to send release_lambda request to EC2: %v", err)
 		}
 
 		var lambdaReleaseData RealeaseLambdaResponse
 
 		err = json.Unmarshal(releaseLambdaResponse, &lambdaReleaseData)
 		if err != nil {
-			fmt.Printf("failed to unmarshal release lambda response: %w", err)
+			fmt.Printf("failed to unmarshal release lambda response: %v", err)
 		}
 
 		fmt.Printf("Lambda release code: %v\n", lambdaReleaseData)

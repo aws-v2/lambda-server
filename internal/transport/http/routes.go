@@ -9,13 +9,15 @@ import (
 
 func SetupRoutes(
 	router *gin.Engine,
-	handlers *handlers.LambdaHandlers, 
-	invokeHandlers *handlers.InvokeHandler, 
-	configHandlers *handlers.ConfigHandler, 
+	handlers *handlers.LambdaHandlers,
+	invokeHandlers *handlers.InvokeHandler,
+	configHandlers *handlers.ConfigHandler,
 
-	docsHandlers *handlers.DocsHandler,	 
+	docsHandlers *handlers.DocsHandler,
 
 ) {
+	router.POST("/api/v1/lambda/vm/metrics-ingest/:functionID", invokeHandlers.IngestRuntimeMetrics)
+
 	v1 := router.Group("/api/v1/lambda")
 	v1.Use(middleware.AuthMiddleware())
 	{

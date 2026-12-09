@@ -94,6 +94,76 @@ Content-Type: application/json
 }
 ```
 
+### Runtime usage metrics
+
+The Lambda runtime reports its metrics in the status payload to:
+
+```http
+POST /api/v1/lambda/vm/metrics-ingest/:functionID
+X-Api-Key: <INVOKE_API_KEY>
+Content-Type: application/json
+```
+
+Example status request:
+
+```json
+{
+  "run_id": "invocation-id",
+  "step": "invoke",
+  "status": "success",
+  "duration_seconds": 0.125,
+  "metrics": {
+    "schema_version": 1,
+    "runtime_version": "lambda-runtime/1",
+    "invocation_id": "invocation-id",
+    "function_id": "function-id",
+    "outcome": "success",
+    "configured_mem_mib": 512,
+    "exec_ms": 120.5,
+    "init_ms": 8.2,
+    "cpu_ms": 4.1,
+    "peak_mem_mib": 34,
+    "response_bytes": 64,
+    "isolation": "full"
+  }
+}
+```
+
+Runtime metrics must use schema version `1`, identify the function in the URL,
+report `isolation: "full"`, and use outcome `success`, `error`, `timeout`, or
+`oom`. The service drops missing/unsupported metrics, function-ID mismatches,
+degraded isolation, init/unknown outcomes, and invalid execution durations.
+The owner, function version, configured memory, and timeout come from the
+Lambda function record; runtime-reported memory is used only for mismatch
+warnings.
+
+The service rounds billable milliseconds up to a whole millisecond and bills a
+minimum of 1 ms. The billable duration is capped by the function timeout plus
+100 ms. Since this status endpoint receives `duration_seconds` from the runtime
+rather than measuring the `/invoke` request itself, it uses that value as the
+round-trip proxy (and never below `exec_ms`). This is a temporary simplification,
+not the control plane's monotonic `/invoke` round-trip measurement.
+
+Accepted metrics are wrapped as `{ "code": 200, "message": "...", "data": ... }`
+and stored idempotently in the Postgres outbox using `event_id` (the runtime's
+`invocation_id`). A background relay publishes to
+`<NATS_PREFIX>.billing.lambda.metrics` through JetStream and marks an outbox row
+delivered only after its publish acknowledgment. The event contains raw
+`billed_ms`, configured memory, outcome, and informational runtime measurements;
+it contains no function payload or result. No pricing, invoices, quotas, or
+enforcement are performed by this service.
+
+The envelope data contains `event_id`, `owner_id`, `function_id`,
+`function_version`, `invoked_at`, `outcome`, `configured_mem_mib`, `billed_ms`,
+`runtime_exec_ms`, `round_trip_ms`, optional `init_ms`, `cpu_ms`, and
+`peak_mem_mib`, plus `response_bytes` and `runtime_version`. Billing time is
+`ceil(min(exec_ms, round_trip_ms, timeout_ms + 100))`, with a 1 ms minimum.
+Optional measurements that are negative or non-finite are omitted. Prometheus
+exports `lambda_invocations_total{outcome}`, `lambda_billed_ms_total`,
+`lambda_exec_duration_seconds`, `lambda_roundtrip_overhead_seconds`,
+`lambda_metrics_dropped_total{reason}`, and
+`lambda_billing_publish_failures_total`.
+
 ### Delete Function
 ```http
 DELETE /api/v1/lambda/functions/:name
